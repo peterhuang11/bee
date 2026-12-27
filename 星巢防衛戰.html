@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>星巢防衛戰</title>
+<meta name="claude:search" content="星巢防衛戰是一款復古固定畫面射擊遊戲，類似小蜜蜂街機玩法。玩家左右移動砲台，擊落列隊擺動並俯衝攻擊的蟲群。支援鍵盤與觸控。">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:inherit}
+html,body{height:100%;margin:0}
+body{background:#10143a;color:#f3f0ff;font-family:system-ui,"Noto Sans TC",sans-serif;display:flex;flex-direction:column;align-items:center;gap:8px;padding:8px;user-select:none;-webkit-user-select:none}
+#wrap{flex:1;min-height:0;width:100%;display:flex;justify-content:center;align-items:center}
+canvas{max-width:100%;max-height:100%;aspect-ratio:3/4;background:#05061a;border:2px solid #4b55b8;touch-action:none}
+nav{display:flex;gap:8px;width:100%;max-width:480px}
+button{flex:1;padding:14px 0;font-size:18px;background:#222a6b;color:inherit;border:0;border-radius:8px;touch-action:none}
+button:focus-visible{outline:3px solid #ffd35c}
+@media (pointer:coarse){#L,#R,#F{display:none}}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="480" height="640" aria-label="遊戲畫面"></canvas></div>
+<nav><button id="L">◀ 左</button><button id="F">發射</button><button id="R">右 ▶</button><button id="B">大招</button><button id="P">暫停</button><button id="M">♪ 開</button></nav>
+<script>
+const g=c.getContext('2d'),keys={};
+const stars=Array.from({length:70},()=>({x:Math.random()*480,y:Math.random()*640,s:Math.random()*40+10}));
+let state='title',score,lives,wave,foes,shots,bombs,parts,me,t=0,diveT,safe,wait=0,hi=0,ac,total,kills,used,blast,items,shield=0,rt=0,wt=0,cool=0;
+try{hi=+localStorage.getItem('nesthi')||0}catch(e){}
+
+function beep(f,d,type='square',to=f/3){
+ if(!ac)return;const o=ac.createOscillator(),v=ac.createGain(),n=ac.currentTime;
+ o.type=type;o.frequency.setValueAtTime(f,n);o.frequency.exponentialRampToValueAtTime(to,n+d);
+ v.gain.setValueAtTime(.05,n);v.gain.exponentialRampToValueAtTime(.001,n+d);
+ o.connect(v).connect(ac.destination);o.start();o.stop(n+d);
+}
+function newWave(){
+ foes=[];shots=[];bombs=[];diveT=2;kills=0;used=false;blast=null;
+ [[2,[3,6]],[1,[2,3,4,5,6,7]],[0,null],[0,null],[0,null]].forEach(([k,cols],r)=>{
+  for(let i=0;i<10;i++)if(!cols||cols.includes(i))foes.push({c:i,r,k,x:0,y:0,dive:0});
+ });
+ total=foes.length;
+ [...foes].sort(()=>Math.random()-.5).slice(0,Math.random()*7|0).forEach(f=>f.drop=['shield','rapid','wide'][Math.random()*3|0]);
+}
+let music=true,next=0,step=0;
+const lead=[69,0,72,76,74,72,71,0, 67,0,71,74,72,71,69,0, 65,69,72,0,76,74,72,69, 68,71,76,0,74,71,68,0];
+const bass=[45,43,41,40];
+function note(m,at,len,type,vol){
+ const o=ac.createOscillator(),v=ac.createGain();
+ o.type=type;o.frequency.value=440*2**((m-69)/12);
+ v.gain.setValueAtTime(vol,at);v.gain.setValueAtTime(vol,at+len*.7);v.gain.linearRampToValueAtTime(0,at+len);
+ o.connect(v).connect(ac.destination);o.start(at);o.stop(at+len);
+}
+function playMusic(){
+ if(!music||!ac||state!=='play')return;
+ next=Math.max(next,ac.currentTime);
+ while(next<ac.currentTime+.1){
+  const i=step%32;
+  if(lead[i])note(lead[i],next,.13,'square',.025);
+  note(bass[i>>3]+(i%2?12:0),next,.1,'triangle',.07);
+  next+=.15;step++;
+ }
+}
+function pickSound(type){
+ if(!ac)return;
+ ({shield:[60,67,72,79],rapid:[76,81,76,81,88],wide:[55,62,67,74,79]})[type].forEach((m,i)=>note(m,ac.currentTime+i*.06,.09,'square',.09));
+}
+function toggleMusic(){music=!music;M.textContent=music?'♪ 開':'♪ 關'}
+function start(){step=0;score=0;lives=3;wave=1;parts=[];me={x:240,y:600};safe=2;wait=0;shield=rt=wt=cool=0;items=[];newWave();state='play';beep(300,.4,'triangle',900)}
+function act(){
+ try{ac=ac||new AudioContext();ac.resume()}catch(e){}
+ if(state==='title'||state==='over')start();
+ else if(state==='pause')state='play';
+ else if(wait<=0&&cool<=0&&shots.length<=(rt>0?4:0)*(wt>0?3:1)){
+  (wt>0?[-22,0,22]:[0]).forEach(d=>shots.push({x:me.x+d,y:me.y-18}));
+  cool=.13;beep(900,.12);
+ }
+}
+const ready=()=>!used&&kills>=Math.ceil(total/2);
+function ult(){
+ if(state!=='play'||wait>0||!ready())return;
+ used=true;blast={x:me.x,y:me.y};beep(100,.9,'sawtooth',1400);
+}
+function drop(f){if(f.drop)items.push({x:f.x,y:f.y,type:f.drop})}
+function kill(f){
+ f.dead=1;kills++;drop(f);
+ let pts=[30,40,60][f.k]*(f.dive?2:1);
+ if(f.k===2&&f.dive)pts=[150,200,300][f.escorts];
+ score+=pts;boom(f.x,f.y,['#5cc8ff','#d98bff','#ffd35c'][f.k]);
+}
+function pause(){if(state==='play')state='pause';else if(state==='pause')state='play'}
+function boom(x,y,col){for(let i=0;i<14;i++)parts.push({x,y,vx:(Math.random()-.5)*220,vy:(Math.random()-.5)*220,l:.6,col});beep(180,.25,'sawtooth',40)}
+function hurt(){
+ if(shield>0){shield--;safe=1;beep(1200,.25,'triangle',300);return}
+ boom(me.x,me.y,'#6ff0d0');lives--;bombs=[];wait=1.5;safe=3.5;
+ if(lives<=0){state='over';if(score>hi){hi=score;try{localStorage.setItem('nesthi',hi)}catch(e){}}}
+}
+const home=f=>({x:78+f.c*36+Math.sin(t*.8)*50,y:80+f.r*36});
+
+function update(dt){
+ t+=dt;safe-=dt;cool-=dt;
+ if(wait<=0){rt=Math.max(0,rt-dt);wt=Math.max(0,wt-dt)}
+ for(const it of items){
+  it.y+=130*dt;
+  if(wait<=0&&Math.abs(it.x-me.x)<28&&Math.abs(it.y-me.y)<22){if(it.type==='shield')shield+=2;else if(it.type==='rapid')rt+=10;else wt+=10;it.got=1;pickSound(it.type)}
+ }
+ items=items.filter(it=>!it.got&&it.y<660);
+ parts.forEach(p=>{p.x+=p.vx*dt;p.y+=p.vy*dt;p.l-=dt});parts=parts.filter(p=>p.l>0);
+ if(wait>0)wait-=dt;
+ else{
+  const d=(keys.ArrowRight||keys.KeyD?1:0)-(keys.ArrowLeft||keys.KeyA?1:0);
+  me.x=Math.max(20,Math.min(460,me.x+d*260*dt));
+  if(keys.Space)act();
+ }
+ diveT-=dt;
+ const resting=foes.filter(f=>!f.dive);
+ if(diveT<=0&&wait<=0&&resting.length){
+  const f=resting[Math.random()*resting.length|0];
+  const group=[f];
+  if(f.k===2)group.push(...resting.filter(e=>e.k===1&&Math.abs(e.c-f.c)<2).slice(0,2));
+  group.forEach(e=>Object.assign(e,{dive:1,vx:e.x<240?-120:120,age:0,fire:.5,lead:f,escorts:group.length-1}));
+  diveT=Math.max(.6,2.2-wave*.2);beep(700,.6,'sine',200);
+ }
+ for(const f of foes){
+  if(f.dive===1){
+   f.age+=dt;f.fire-=dt;
+   f.vx+=Math.sign(me.x-f.x)*220*dt;f.vx=Math.max(-170,Math.min(170,f.vx));
+   f.x+=f.vx*dt;f.y+=(f.age<.4?-60:150+wave*12)*dt;
+   if(f.fire<=0&&f.y<470&&wait<=0){bombs.push({x:f.x,y:f.y,vx:(me.x-f.x)*.3});f.fire=.7}
+   if(f.y>660){f.dive=2;f.y=-20}
+  }else if(f.dive===2){
+   const h=home(f),dx=h.x-f.x,dy=h.y-f.y,n=Math.hypot(dx,dy);
+   if(n<6)f.dive=0;else{f.x+=dx/n*220*dt;f.y+=dy/n*220*dt}
+  }else Object.assign(f,home(f));
+  if(safe<=0&&wait<=0&&Math.abs(f.x-me.x)<24&&Math.abs(f.y-me.y)<20){f.dead=1;drop(f);boom(f.x,f.y,'#ff7aa8');hurt()}
+ }
+ for(const s of shots){
+  s.y-=620*dt;
+  const f=foes.find(f=>!f.dead&&Math.abs(f.x-s.x)<15&&Math.abs(f.y-s.y)<15);
+  if(f){
+   s.dead=1;kill(f);
+  }
+ }
+ if(blast){
+  blast.y-=700*dt;
+  const hit=o=>Math.abs(o.x-blast.x)<70&&o.y>=blast.y;
+  foes.forEach(f=>{if(!f.dead&&hit(f))kill(f)});
+  bombs=bombs.filter(b=>!hit(b));
+  if(blast.y<-40)blast=null;
+ }
+ shots=shots.filter(s=>!s.dead&&s.y>0);
+ for(const b of bombs){
+  b.y+=(240+wave*15)*dt;b.x+=b.vx*dt;
+  if(safe<=0&&wait<=0&&Math.abs(b.x-me.x)<13&&Math.abs(b.y-me.y)<14){b.y=999;hurt();break}
+ }
+ bombs=bombs.filter(b=>b.y<650);
+ foes=foes.filter(f=>!f.dead);
+ if(!foes.length&&state==='play'){wave++;newWave();beep(400,.5,'triangle',1200)}
+}
+function ellipse(x,y,a,b,col){g.fillStyle=col;g.beginPath();g.ellipse(x,y,a,b,0,0,7);g.fill()}
+function bug(f){
+ const col=['#5cc8ff','#d98bff','#ffd35c'][f.k],w=Math.sin(t*10+f.c)*3;
+ ellipse(f.x-9,f.y-3+w,7,5,'#ffffff77');ellipse(f.x+9,f.y-3+w,7,5,'#ffffff77');
+ ellipse(f.x,f.y,7,11,col);
+ g.fillStyle='#10143a';g.fillRect(f.x-7,f.y-1,14,3);g.fillRect(f.x-6,f.y+5,12,2);
+ ellipse(f.x-3,f.y-6,2,2,'#fff');ellipse(f.x+3,f.y-6,2,2,'#fff');
+ if(f.k===2){g.fillStyle='#ff5c7a';g.fillRect(f.x-6,f.y-15,3,5);g.fillRect(f.x-1,f.y-17,3,6);g.fillRect(f.x+4,f.y-15,3,5)}
+}
+function cannon(x,y){
+ g.fillStyle='#6ff0d0';g.fillRect(x-2,y-18,4,12);g.fillRect(x-9,y-6,18,8);g.fillRect(x-18,y+2,36,9);
+}
+function text(s,y,size=20,col='#f3f0ff'){g.fillStyle=col;g.font=`bold ${size}px system-ui,sans-serif`;g.textAlign='center';g.fillText(s,240,y)}
+function draw(){
+ g.clearRect(0,0,480,640);
+ g.fillStyle='#8c93d6';stars.forEach(s=>g.fillRect(s.x,(s.y+t*s.s)%640,2,2));
+ if(state==='title'){
+  text('星巢防衛戰',200,48,'#ffd35c');[0,1,2].forEach(k=>bug({x:180+k*60,y:270,k,c:k}));
+  text('← → 移動　空白鍵發射　P 暫停',370,18);text('俯衝中的敵人分數加倍',405,18);text('每關擊落一半後，按 X 放大招一次',435,18,'#ffd35c');
+  text('按空白鍵或「發射」開始',470,22,'#6ff0d0');text('最高分 '+hi,520,18);return;
+ }
+ foes.forEach(bug);
+ items.forEach(it=>{ellipse(it.x,it.y,14,14,{shield:'#8fb8ff',rapid:'#6ff0d0',wide:'#ff9d4d'}[it.type]);g.fillStyle='#10143a';g.font='bold 16px system-ui,sans-serif';g.textAlign='center';g.fillText({shield:'盾',rapid:'連',wide:'炮'}[it.type],it.x,it.y+6)});
+ const buffs=[shield&&`護盾 ${shield} 次`,rt>0&&`連發 ${Math.ceil(rt)} 秒`,wt>0&&`大炮 ${Math.ceil(wt)} 秒`].filter(Boolean);
+ if(buffs.length)text(buffs.join('　'),52,16,'#6ff0d0');
+ if(shield&&wait<=0){g.strokeStyle='#8fb8ff';g.lineWidth=2;g.beginPath();g.arc(me.x,me.y-2,27,0,7);g.stroke()}
+ if(blast){g.fillStyle='#ffd35c55';g.fillRect(blast.x-70,blast.y,140,600-blast.y);g.fillStyle='#fff';g.fillRect(blast.x-70,blast.y,140,10)}
+ text(used?'本關大招已使用':ready()?'大招就緒！按 X 或「大招」':`大招充能 ${kills} / ${Math.ceil(total/2)}`,632,16,ready()?'#ffd35c':'#8c93d6');
+ if(wait<=0&&(safe<=0||t*10%2<1))cannon(me.x,me.y);
+ g.fillStyle='#fff';shots.forEach(s=>g.fillRect(s.x-2,s.y-8,4,12));
+ g.fillStyle='#ff5c7a';bombs.forEach(b=>g.fillRect(b.x-2,b.y-5,4,10));
+ parts.forEach(p=>{g.fillStyle=p.col;g.fillRect(p.x,p.y,4,4)});
+ text(`分數 ${score}　最高 ${Math.max(hi,score)}　第 ${wave} 關　生命 ${lives}`,28,17);
+ if(state==='pause')text('暫停中',360,36);
+ if(state==='over'){text('遊戲結束',320,44,'#ff5c7a');text('本次得分 '+score,370,24);text('按空白鍵或「發射」再玩一次',420,18)}
+}
+addEventListener('keydown',e=>{
+ if(['Space','ArrowLeft','ArrowRight'].includes(e.code))e.preventDefault();
+ keys[e.code]=true;
+ if(e.code==='Space'&&!e.repeat)act();
+ if(e.code==='KeyP'&&!e.repeat)pause();
+ if(e.code==='KeyX'&&!e.repeat)ult();
+ if(e.code==='KeyM'&&!e.repeat)toggleMusic();
+});
+addEventListener('keyup',e=>keys[e.code]=false);
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false;if(state==='play')state='pause'});
+function hold(el,code){
+ el.onpointerdown=e=>{e.preventDefault();keys[code]=true;if(code==='Space')act()};
+ el.onpointerup=el.onpointercancel=el.onpointerleave=()=>keys[code]=false;
+ el.oncontextmenu=e=>e.preventDefault();
+}
+hold(L,'ArrowLeft');hold(R,'ArrowRight');hold(F,'Space');P.onclick=pause;M.onclick=toggleMusic;B.onpointerdown=ult;B.onclick=ult;let drag=null;
+c.onpointerdown=e=>{c.setPointerCapture(e.pointerId);drag=e.clientX;keys.Space=true;act()};
+c.onpointermove=e=>{
+ if(drag===null||state!=='play'||wait>0)return;
+ me.x=Math.max(20,Math.min(460,me.x+(e.clientX-drag)*480/c.getBoundingClientRect().width));drag=e.clientX;
+};
+c.onpointerup=c.onpointercancel=()=>{drag=null;keys.Space=false};
+let last=0;
+requestAnimationFrame(function loop(now){
+ const dt=Math.min(.033,(now-last)/1000);last=now;
+ if(state==='play')update(dt);else if(state!=='pause')t+=dt;
+ playMusic();draw();B.style.opacity=state==='play'&&ready()?1:.4;requestAnimationFrame(loop);
+});
+</script>
+</body>
+</html>
